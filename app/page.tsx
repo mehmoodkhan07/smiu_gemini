@@ -2,7 +2,7 @@
 
 import { useState, useEffect, useRef } from "react";
 import { useRouter } from "next/navigation";
-import { Menu } from "lucide-react"; 
+import { Menu, Lock } from "lucide-react"; 
 import ChatBubble from "@/components/ChatBubble";
 import ChatInput from "@/components/ChatInput";
 import Sidebar from "@/components/Sidebar";
@@ -24,10 +24,11 @@ export default function Home() {
   const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState("");
   const [loading, setLoading] = useState(false);
-  const [isHistoryLoading, setIsHistoryLoading] = useState(false); // Fix for typewriter bug
+  const [isHistoryLoading, setIsHistoryLoading] = useState(false);
   const [currentChatId, setCurrentChatId] = useState<string | null>(null);
   const [isLoggedIn, setIsLoggedIn] = useState(false);
   const [isMobileOpen, setMobileOpen] = useState(false); 
+  const [showBlurWall, setShowBlurWall] = useState(false); // New state for blur wall
   
   const router = useRouter();
   const abortControllerRef = useRef<AbortController | null>(null);
@@ -36,12 +37,17 @@ export default function Home() {
   useEffect(() => {
     const checkAuth = async () => {
       const res = await fetch("/api/me");
-      if (res.ok) setIsLoggedIn(true);
+      if (res.ok) {
+        setIsLoggedIn(true);
+      } else {
+        // Check if guest already reached limit on load
+        const guestUsage = Number(localStorage.getItem("smiu_guest_prompts") || 0);
+        if (guestUsage >= 3) setShowBlurWall(true);
+      }
     };
     checkAuth();
   }, []);
 
-  // Auto-scroll logic: Smooth for new messages, instant for history
   useEffect(() => {
     if (scrollRef.current) {
       scrollRef.current.scrollTo({
@@ -60,7 +66,7 @@ export default function Home() {
 
   const loadChat = async (id: string) => {
     setLoading(true);
-    setIsHistoryLoading(true); // Disable typewriter for history
+    setIsHistoryLoading(true);
     setMobileOpen(false); 
     try {
       const res = await fetch(`/api/chat/${id}`);
@@ -76,20 +82,18 @@ export default function Home() {
       console.error("Failed to load chat:", err);
     } finally {
       setLoading(false);
-      // Small delay to ensure render finishes before enabling typewriter for future live messages
       setTimeout(() => setIsHistoryLoading(false), 100);
     }
   };
 
   const sendMessage = async (overrideInput?: string) => {
     const textToSend = overrideInput || input;
-    if (!textToSend.trim() || loading) return;
+    if (!textToSend.trim() || loading || showBlurWall) return;
 
     if (!isLoggedIn) {
       const guestUsage = Number(localStorage.getItem("smiu_guest_prompts") || 0);
       if (guestUsage >= 3) {
-        alert("Guest limit reached. Please Login.");
-        router.push("/login");
+        setShowBlurWall(true);
         return;
       }
       localStorage.setItem("smiu_guest_prompts", (guestUsage + 1).toString());
@@ -102,7 +106,7 @@ export default function Home() {
     setMessages((prev) => [...prev, userMsg]);
     setInput("");
     setLoading(true);
-    setIsHistoryLoading(false); // Ensure new AI response uses typewriter
+    setIsHistoryLoading(false);
 
     try {
       const res = await fetch("/api/chat", {
@@ -121,6 +125,15 @@ export default function Home() {
       const data = await res.json();
       if (data.conversationId) setCurrentChatId(data.conversationId);
       setMessages((prev) => [...prev, { role: "assistant", content: data.reply }]);
+      
+      // Check again after message to see if limit was hit
+      if (!isLoggedIn) {
+        const usage = Number(localStorage.getItem("smiu_guest_prompts") || 0);
+        if (usage >= 3) {
+            // Delay slightly so user sees the message before it blurs
+            setTimeout(() => setShowBlurWall(true), 1500);
+        }
+      }
     } catch (error: any) {
       if (error.name !== "AbortError") {
         setMessages((prev) => [...prev, { 
@@ -174,8 +187,9 @@ export default function Home() {
           </div>
         </header>
 
-        <div ref={scrollRef} className="flex-1 overflow-y-auto custom-scrollbar">
-          <div className="max-w-4xl mx-auto min-h-full flex flex-col justify-start py-4 md:py-8">
+        {/* Message Container with Conditional Blur */}
+        <div ref={scrollRef} className={`flex-1 overflow-y-auto custom-scrollbar relative ${showBlurWall ? "overflow-hidden" : ""}`}>
+          <div className={`max-w-4xl mx-auto min-h-full flex flex-col justify-start py-4 md:py-8 transition-all duration-700 ${showBlurWall ? "blur-md pointer-events-none select-none" : ""}`}>
             
             {messages.length === 0 && !loading ? (
               <div className="flex-1 flex flex-col items-center justify-center px-6 text-center animate-in fade-in duration-700">
@@ -214,16 +228,40 @@ export default function Home() {
                   key={i} 
                   role={m.role} 
                   content={m.content} 
-                  // If it's the very last message AND we aren't loading history, animate it.
-                  // Otherwise, keep it static.
                   animate={!isHistoryLoading && i === messages.length - 1 && m.role === "assistant"} 
                 />
               ))}
-                
                 {loading && <MessageSkeleton />}
               </div>
             )}
           </div>
+
+          {/* GUEST BLUR OVERLAY */}
+          {showBlurWall && (
+            <div className="absolute inset-0 z-[60] flex items-center justify-center p-6 bg-slate-950/20 backdrop-blur-[2px]">
+              <div className="bg-[#0f172a] border border-white/10 p-8 rounded-3xl shadow-2xl max-w-sm w-full text-center animate-in zoom-in-95 duration-300">
+                <div className="w-16 h-16 bg-blue-600/10 rounded-full flex items-center justify-center mx-auto mb-6">
+                  <Lock className="text-blue-500" size={32} />
+                </div>
+                <h3 className="text-xl font-bold text-white mb-2">Limit Reached</h3>
+                <p className="text-slate-400 text-sm mb-8 leading-relaxed">
+                  You've used your 3 free guest messages. Sign in to save your chats and continue the conversation.
+                </p>
+                <button 
+                  onClick={() => router.push("/login")}
+                  className="w-full bg-blue-600 hover:bg-blue-700 text-white font-bold py-3.5 rounded-xl shadow-lg shadow-blue-600/20 transition-all active:scale-95"
+                >
+                  Login / Sign Up
+                </button>
+                <button 
+                  onClick={() => setShowBlurWall(false)}
+                  className="mt-4 text-[10px] uppercase tracking-widest text-slate-500 hover:text-slate-300 font-bold transition-colors"
+                >
+                  View Blurred Content
+                </button>
+              </div>
+            </div>
+          )}
         </div>
 
         <div className="w-full bg-gradient-to-t from-[#020617] via-[#020617] to-transparent pt-2 pb-4 md:pb-6 px-4">
@@ -233,7 +271,7 @@ export default function Home() {
               onChange={setInput} 
               onSend={() => sendMessage()} 
               onStop={stopGeneration} 
-              disabled={loading} 
+              disabled={loading || showBlurWall} 
             />
             <div className="flex justify-center gap-4 mt-3 md:mt-4 opacity-40">
                <span className="text-[7px] md:text-[8px] font-bold uppercase tracking-widest text-slate-500">Text-Only Engine</span>
